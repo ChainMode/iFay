@@ -34,6 +34,14 @@ import {
   signEgoVaultManifest,
   verifyEgoVaultManifest,
   validateEgoFidelityPrivacy,
+  CHANNEL_FACET_DOMAIN,
+  PRESENCE_DOMAIN,
+  CHECKOUT_MODES,
+  parseChannelFacetId,
+  deriveChannelFacet,
+  ChannelFacetVault,
+  ChannelPeerLedger,
+  PlatformPresenceDirectory,
 } from '../../ifay-sdk/src/index.mjs';
 
 export const IFACTS_REPORT_FORMAT = 'ifacts-report/1.0';
@@ -891,6 +899,117 @@ export function runL2Conformance(options = {}) {
         : `Failed SSP vectors: ${sspFailed.join(', ')}`,
   });
 
+  // 5. Channel Facet (chn_) HKDF privacy isolation, 1-platform-1-facet vault & root-ID anti-leakage
+  const facetOwner = deriveEntityKeypair(DETERMINISTIC_SEED, 'ifay', 0).value;
+  const facetHuman = deriveEntityKeypair(DETERMINISTIC_SEED, 'hid', 0).value;
+  const epochA = Buffer.alloc(16, 0x41);
+  const epochB = Buffer.alloc(16, 0x42);
+  const facetDirect = deriveChannelFacet({
+    masterSeed: DETERMINISTIC_SEED,
+    ownerFayId: facetOwner.entityId,
+    platformId: 'org_zhipin',
+    epochNonce: epochA,
+    issuedAtSec: 1_700_000_000,
+    ttlSec: 3600,
+  });
+  const facetVault = new ChannelFacetVault({
+    masterSeed: DETERMINISTIC_SEED,
+    ownerFayId: facetOwner.entityId,
+  });
+  const openedJob = facetVault.openPlatformFacet('org_zhipin', {
+    epochNonce: epochA,
+    issuedAtSec: 1_700_000_000,
+    ttlSec: 3600,
+  });
+  const duplicateJob = facetVault.openPlatformFacet('org_zhipin', {
+    epochNonce: epochB,
+    issuedAtSec: 1_700_000_000,
+  });
+  const openedComm = facetVault.openPlatformFacet('org_rust-community', {
+    epochNonce: epochA,
+    issuedAtSec: 1_700_000_000,
+    ttlSec: 3600,
+  });
+  const presenceDir = new PlatformPresenceDirectory({
+    platformId: 'org_zhipin',
+    nowSec: () => 1_700_000_000,
+  });
+
+  const buildSignedCheckIn = (facet, profileCard) => {
+    const core = {
+      version: '1.0',
+      domain: PRESENCE_DOMAIN,
+      action: 'CHECK_IN',
+      platformId: facet.platformId,
+      channelId: facet.channelId,
+      channelPublicKeyHex: facet.publicKeyHex,
+      profileCard,
+      contactEndpoint: null,
+      ttlSec: 3600,
+      issuedAtSec: 1_700_000_000,
+    };
+    const signatureHex = Buffer.from(
+      facet.signPayload(Buffer.from(canonicalizeJcs(core), 'utf8')),
+    ).toString('hex');
+    return { ...core, signatureHex };
+  };
+
+  const facetVectors = [
+    {
+      id: 'chn-pos-01-hkdf-domain-derivation',
+      ok:
+        CHANNEL_FACET_DOMAIN === 'ifay.fayid.channel-facet.v1' &&
+        facetDirect.ok &&
+        openedJob.ok &&
+        facetDirect.value.channelId === openedJob.value.channelId &&
+        parseChannelFacetId(openedJob.value.channelId).ok,
+    },
+    {
+      id: 'chn-pos-02-one-platform-one-facet-vault',
+      ok: !duplicateJob.ok && duplicateJob.error === 'CHANNEL_PLATFORM_ALREADY_ACTIVE',
+    },
+    {
+      id: 'chn-pos-03-cross-platform-unlinkability',
+      ok:
+        openedJob.ok &&
+        openedComm.ok &&
+        openedJob.value.channelId !== openedComm.value.channelId &&
+        openedJob.value.publicKeyHex !== openedComm.value.publicKeyHex &&
+        !openedJob.value.channelId.includes(facetOwner.entityId) &&
+        !openedJob.value.channelId.includes(facetHuman.entityId),
+    },
+    {
+      id: 'chn-neg-01-reject-hid-leakage-in-checkin',
+      ok:
+        openedJob.ok &&
+        presenceDir.checkIn(
+          buildSignedCheckIn(openedJob.value, { leakedRoot: facetHuman.entityId }),
+          1_700_000_000,
+        ).error === 'ROOT_ID_LEAKAGE_FORBIDDEN',
+    },
+    {
+      id: 'chn-neg-02-reject-ifay-leakage-in-checkin',
+      ok:
+        openedJob.ok &&
+        presenceDir.checkIn(
+          buildSignedCheckIn(openedJob.value, { leakedAgent: facetOwner.entityId }),
+          1_700_000_000,
+        ).error === 'ROOT_ID_LEAKAGE_FORBIDDEN',
+    },
+  ];
+  const facetFailed = facetVectors.filter((v) => !v.ok).map((v) => v.id);
+  checks.push({
+    id: 'channel_facet_privacy_and_isolation',
+    protocol: 'FayID/1.2+Presence/1.3',
+    vectorSource: 'builtin_fallback',
+    vectorCount: facetVectors.length,
+    passed: facetFailed.length === 0,
+    detail:
+      facetFailed.length === 0
+        ? `Verified ${facetVectors.length} chn_ HKDF-SHA256 (${CHANNEL_FACET_DOMAIN}), 1-platform-1-facet vault, cross-platform unlinkability, and ROOT_ID_LEAKAGE_FORBIDDEN checks`
+        : `Failed channel facet checks: ${facetFailed.join(', ')}`,
+  });
+
   if (options.injectL2FailureForTest) {
     checks.push({
       id: 'L2-INJECTED-FAILURE',
@@ -1196,6 +1315,158 @@ export function runL3Conformance() {
     id: 'L3-STEP-06-EGO-SIGNED-MOUNT',
     passed: egoVerify.valid,
     detail: 'Two-tier signed Ego Vault manifest verified and mounted cleanly',
+  });
+
+  // Step 6b: Registration-free Open Presence across 2 platforms, promotion, 503 outage unilateral SEVER & multi-channel OR survival
+  const presenceClock = 1_700_000_000;
+  const presenceVault = new ChannelFacetVault({
+    masterSeed: DETERMINISTIC_SEED,
+    ownerFayId: clientIfay.entityId,
+  });
+  const presenceLedger = new ChannelPeerLedger();
+  const jobDir = new PlatformPresenceDirectory({
+    platformId: 'org_zhipin',
+    nowSec: () => presenceClock,
+  });
+  const commDir = new PlatformPresenceDirectory({
+    platformId: 'org_rust-community',
+    nowSec: () => presenceClock,
+  });
+
+  const jobFacet = presenceVault.openPlatformFacet('org_zhipin', {
+    epochNonce: Buffer.alloc(16, 0x61),
+    issuedAtSec: presenceClock,
+    ttlSec: 3600,
+  }).value;
+  const commFacet = presenceVault.openPlatformFacet('org_rust-community', {
+    epochNonce: Buffer.alloc(16, 0x62),
+    issuedAtSec: presenceClock,
+    ttlSec: 3600,
+  }).value;
+
+  const signCheckIn = (facet, profileCard) => {
+    const core = {
+      version: '1.0',
+      domain: PRESENCE_DOMAIN,
+      action: 'CHECK_IN',
+      platformId: facet.platformId,
+      channelId: facet.channelId,
+      channelPublicKeyHex: facet.publicKeyHex,
+      profileCard,
+      contactEndpoint: null,
+      ttlSec: 3600,
+      issuedAtSec: presenceClock,
+    };
+    const signatureHex = Buffer.from(
+      facet.signPayload(Buffer.from(canonicalizeJcs(core), 'utf8')),
+    ).toString('hex');
+    return { ...core, signatureHex };
+  };
+
+  const jobCheckIn = jobDir.checkIn(
+    signCheckIn(jobFacet, { role: 'Systems Architect', tags: ['rust', 'ifay'] }),
+    presenceClock,
+  );
+  const commCheckIn = commDir.checkIn(
+    signCheckIn(commFacet, { bio: 'Open-source protocol contributor', tags: ['rust'] }),
+    presenceClock,
+  );
+
+  presenceLedger.establishChannelLink({
+    peerId: 'hr_alice',
+    channelId: jobFacet.channelId,
+    platformId: 'org_zhipin',
+  });
+  presenceLedger.establishChannelLink({
+    peerId: 'recruiter_bob',
+    channelId: jobFacet.channelId,
+    platformId: 'org_zhipin',
+  });
+  presenceLedger.establishChannelLink({
+    peerId: 'recruiter_bob',
+    channelId: commFacet.channelId,
+    platformId: 'org_rust-community',
+  });
+  presenceLedger.establishChannelLink({
+    peerId: 'interviewer_carol',
+    channelId: jobFacet.channelId,
+    platformId: 'org_zhipin',
+  });
+
+  const directFacet = presenceVault.openPlatformFacet('direct:trusted', {
+    epochNonce: Buffer.alloc(16, 0x63),
+    issuedAtSec: presenceClock,
+    ttlSec: 86_400,
+  }).value;
+  const promotedCarol = presenceLedger.promotePeerToChannel({
+    peerId: 'interviewer_carol',
+    fromChannelId: jobFacet.channelId,
+    targetChannelId: directFacet.channelId,
+    targetPlatformId: 'direct:trusted',
+  });
+
+  // Simulate 503 Service Unavailable during remote CHECK_OUT -> execute unilateral local SEVER
+  let remoteCheckoutAck = false;
+  const checkOutCore = {
+    version: '1.0',
+    domain: PRESENCE_DOMAIN,
+    action: 'CHECK_OUT',
+    platformId: 'org_zhipin',
+    channelId: jobFacet.channelId,
+    mode: CHECKOUT_MODES.SEVER,
+    issuedAtSec: presenceClock,
+  };
+  const checkOutSigHex = Buffer.from(
+    jobFacet.signPayload(Buffer.from(canonicalizeJcs(checkOutCore), 'utf8')),
+  ).toString('hex');
+  try {
+    const outageTarget = {
+      checkOut(_env) {
+        throw new Error('503 Service Unavailable');
+      },
+    };
+    outageTarget.checkOut({ ...checkOutCore, signatureHex: checkOutSigHex });
+    remoteCheckoutAck = true;
+  } catch {
+    remoteCheckoutAck = false;
+  }
+  const burnedJob = presenceVault.burnPlatformFacet('org_zhipin');
+  const severReport = presenceLedger.severChannel(jobFacet.channelId);
+
+  let destroyedKeyThrows = false;
+  try {
+    jobFacet.signPayload(Buffer.from('post-sever-attempt', 'utf8'));
+  } catch (err) {
+    destroyedKeyThrows = err?.code === 'CHANNEL_FACET_DESTROYED';
+  }
+
+  const presenceE2eOk =
+    jobCheckIn.ok &&
+    commCheckIn.ok &&
+    promotedCarol.ok &&
+    remoteCheckoutAck === false &&
+    burnedJob.ok &&
+    jobFacet.destroyed === true &&
+    destroyedKeyThrows &&
+    severReport.ok &&
+    !presenceLedger.isPeerReachable('hr_alice') &&
+    presenceLedger.isPeerReachable('recruiter_bob') &&
+    presenceLedger.isPeerReachable('interviewer_carol');
+
+  audit.append('CHANNEL_PRESENCE_UNILATERAL_SEVER', {
+    jobChannelId: jobFacet.channelId,
+    communityChannelId: commFacet.channelId,
+    directChannelId: directFacet.channelId,
+    remoteCheckoutAck,
+    localKeyDestroyed: jobFacet.destroyed,
+    disconnectedPeers: severReport.value.fullyDisconnectedPeers,
+    retainedPeers: severReport.value.retainedPeersViaOtherChannels,
+  });
+  checks.push({
+    id: 'registration_free_presence_and_unilateral_sever',
+    passed: presenceE2eOk,
+    detail:
+      'Registration-free 2-platform check-in, 3-peer linking, trusted channel promotion, 503 outage unilateral SEVER key zeroing, and multi-channel OR survival verified',
   });
 
   // Step 7: SHA-256 hash-chained audit trail verification

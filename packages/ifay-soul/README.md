@@ -14,8 +14,9 @@ Zero-third-party-dependency official Node.js (`>= 20.0.0`) package and `ifay-sou
    - **Hardware**: Terminal `device`, `storage`, and `computing` descriptors.
    - **Permissions**: `inherent`, `persistent`, and `ephemeral` lifecycles with extensible `auth_methods`.
 2. **Primary Body & Peer-to-Peer Replica Sync (`PrimaryBodyStore` + `syncPrimaryReplicas`)**:
-   - Terminal embodiments commit signed delta events (`thought_added`, `dtp_context_ingested`, `skill_registered`, `human_correction`, `ego_switched`, `platform_registered`) back to a Primary Body.
-   - Multiple peer Primary Body replicas (for example, local NVMe folder + NAS / cloud-synced directory) reconcile deterministically via an Ed25519-signed, SHA-256 causal Merkle-DAG log with tamper detection (`LEDGER_HASH_MISMATCH`, `LEDGER_SIGNATURE_INVALID`, `LEDGER_GENESIS_MISMATCH`).
+   - Terminal embodiments commit signed delta events (`thought_added`, `dtp_context_ingested`, `skill_registered`, `human_correction`, `ego_switched`, `platform_registered`, `channel_peer_linked`, `channel_severed`) back to a Primary Body.
+   - Multiple peer Primary Body replicas (for example, local NVMe folder + NAS / cloud-synced directory) reconcile deterministically via an Ed25519-signed, SHA-256 causal Merkle-DAG log with monotonic `SEVER` tombstones and tamper detection (`LEDGER_HASH_MISMATCH`, `LEDGER_SIGNATURE_INVALID`, `LEDGER_GENESIS_MISMATCH`).
+   - Enforces strict `.buf` embodiment slice privacy: `privateChannelPresence`, `chn_` facet seeds, and channel-provenanced peer graphs are stripped unconditionally from `thin` (`remote_only`) and `lite` (`edge`) `.buf` slices (only permitted in full sovereign workstation profiles when `includePrivateChannelPresence: true` is explicitly opted in).
 3. **Adaptive Embodiment Slicing (`sliceSoulForDevice`) & Byte-Exact `BuF` v1 Codec (`packBufBinary` / `parseBufBinary`)**:
    - Negotiates capabilities (`requested ∩ granted_capabilities`) and slices `.buf` embodiments against a FayGer `DeviceRuntimeProfile` (`fayger-device-profile/1.0`):
      - **`super` / `plus` workstation**: Full `Thought`, `Skill`, multi-persona `Ego` pod, and `Ego School` alignment buffer.

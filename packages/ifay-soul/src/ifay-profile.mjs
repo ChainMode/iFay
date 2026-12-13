@@ -172,6 +172,11 @@ export function createInitialIfayProfile({
     skill: skills,
     hardware,
     permissions,
+    privateChannelPresence: {
+      schema_version: 'ifay-channel-presence-state/1.0',
+      peer_links: [],
+      severed_tombstones: [],
+    },
   };
 }
 

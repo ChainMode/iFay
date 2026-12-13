@@ -22,6 +22,7 @@
     "build": "npm run build --workspace=@ifay/sdk && npm run build --workspace=@ifay/mcp-server",
     "prepare": "npm run build",
     "demo": "node packages/ifay-sdk/dist/cli.js",
+    "demo:presence": "node packages/ifay-sdk/src/presence-demo.mjs",
     "soul:demo": "node packages/ifay-soul/bin/ifay-soul.mjs demo",
     "test": "npm run build && node --test packages/ifay-sdk/tests/*.test.mjs packages/ifay-soul/tests/*.test.mjs packages/ifacts-harness/tests/*.test.mjs packages/mcp-server/test/*.test.js && node schema/faymanifest/generator/validate-fixtures.mjs",
     "ifacts:self-test": "node packages/ifacts-harness/bin/ifacts.mjs --self-test"

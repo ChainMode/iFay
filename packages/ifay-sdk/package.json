@@ -1,7 +1,7 @@
 {
   "name": "@ifay/sdk",
   "version": "0.1.0",
-  "description": "Zero-dependency official iFay client SDK: FayID crypto & HKDF subkeys, Faying 1.0 Mandate helpers, FayManifest builder/validator, CAP 1.0 D-1..D-7 safety gate, SSP 1.0 Detached Ed25519 JWS proofs, and ifay-demo CLI",
+  "description": "Zero-dependency official iFay client SDK: FayID crypto, HKDF subkeys & chn_ Channel Facets, Registration-Free Open Presence, Faying 1.0 Mandate helpers, FayManifest builder/validator, CAP 1.0 D-1..D-7 safety gate, SSP 1.0 Detached Ed25519 JWS proofs, and ifay-demo CLI",
   "type": "module",
   "main": "./src/index.mjs",
   "types": "./src/index.d.ts",
@@ -13,7 +13,12 @@
       "types": "./src/index.d.ts",
       "import": "./src/index.mjs"
     },
-    "./demo": "./src/demo.mjs"
+    "./presence": {
+      "types": "./src/channel-presence.d.ts",
+      "import": "./src/channel-presence.mjs"
+    },
+    "./demo": "./src/demo.mjs",
+    "./presence-demo": "./src/presence-demo.mjs"
   },
   "files": [
     "src/",

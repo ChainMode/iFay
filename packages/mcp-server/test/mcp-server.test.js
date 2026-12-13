@@ -4,9 +4,12 @@ import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import {
+  PRESENCE_DOMAIN,
+  canonicalizeJcs,
   computeCapParamsSha256,
   createFayManifest,
   createFayingMandate,
+  deriveChannelFacet,
   deriveEntityKeypair,
   ed25519KeypairFromSeed,
   signCapDriverManifest,
@@ -70,7 +73,7 @@ function startMcpStdioClient() {
 }
 
 describe('@ifay/mcp-server — 1. Stdio JSON-RPC 2.0 Lifecycle & Error Handling', () => {
-  it('1.1 negotiates MCP initialize (2024-11-05 & 2025-03-26), handles notifications/initialized silently, and lists 4 tools', async () => {
+  it('1.1 negotiates MCP initialize (2024-11-05 & 2025-03-26), handles notifications/initialized silently, and lists 5 tools', async () => {
     const client = startMcpStdioClient();
     try {
       const initRes = await client.request(1, 'initialize', {
@@ -93,6 +96,7 @@ describe('@ifay/mcp-server — 1. Stdio JSON-RPC 2.0 Lifecycle & Error Handling'
         'faymanifest_validate',
         'cap_evaluate',
         'ssp_verify_descriptor',
+        'presence_verify_envelope',
       ]);
       // Ensure notification produced no extra frame (only ids 1, 2, 3)
       assert.equal(client.rawResponses.length, 3);
@@ -442,6 +446,193 @@ describe('@ifay/mcp-server — 2. End-to-End Tool Verification over Stdio', () =
       assert.equal(tamperedData.valid, false);
       assert.equal(tamperedData.signatureVerified, false);
       assert.equal(tamperedData.errorCode, 'SSP_SIGNATURE_INVALID');
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('2.5 fayid_validate recognizes chn_<base32> CHANNEL_FACET identifiers and reports unlinkable temporary facet properties', async () => {
+    const client = startMcpStdioClient();
+    try {
+      await client.request(1, 'initialize', { protocolVersion: '2025-03-26' });
+      const ifay = deriveEntityKeypair(SEED, 'ifay', 0).value;
+      const facet = deriveChannelFacet({
+        masterSeed: SEED,
+        ownerFayId: ifay.entityId,
+        platformId: 'org_zhipin',
+        epochNonce: Buffer.alloc(16, 0x31),
+        issuedAtSec: 1_700_000_000,
+      }).value;
+      const challenge = 'chn-facet-hok-2026';
+      const sigHex = facet.signPayload(Buffer.from(challenge, 'utf8')).toString('hex');
+
+      const res = await client.request(2, 'tools/call', {
+        name: 'fayid_validate',
+        arguments: {
+          fayId: facet.channelId,
+          expectedKind: 'CHANNEL_FACET',
+          publicKeyHex: facet.publicKeyHex,
+          challengeUtf8: challenge,
+          signatureHex: sigHex,
+        },
+      });
+      const payload = JSON.parse(res.result.content[0].text);
+      assert.equal(payload.valid, true);
+      assert.equal(payload.kind, 'CHANNEL_FACET');
+      assert.equal(payload.prefix, 'chn_');
+      assert.equal(payload.channelFacet, true);
+      assert.equal(payload.unlinkableTemporaryFacet, true);
+      assert.equal(payload.rootIdentityRecoverable, false);
+      assert.match(payload.privacyNotice, /unrecoverable/i);
+      assert.equal(payload.keyBindingVerified, true);
+      assert.equal(payload.holderOfKeyVerified, true);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('2.6 presence_verify_envelope verifies CHECK_IN, RENEW, and CHECK_OUT envelopes and blocks hid_/ifay_ root-ID leakage and signature tampering', async () => {
+    const client = startMcpStdioClient();
+    try {
+      await client.request(1, 'initialize', { protocolVersion: '2025-03-26' });
+      const hp = deriveEntityKeypair(SEED, 'hid', 0).value;
+      const ifay = deriveEntityKeypair(SEED, 'ifay', 0).value;
+      const facet = deriveChannelFacet({
+        masterSeed: SEED,
+        ownerFayId: ifay.entityId,
+        platformId: 'org_zhipin',
+        epochNonce: Buffer.alloc(16, 0x52),
+        issuedAtSec: 1_700_000_000,
+      }).value;
+
+      // 1. Valid CHECK_IN
+      const checkInCore = {
+        version: '1.0',
+        domain: PRESENCE_DOMAIN,
+        action: 'CHECK_IN',
+        platformId: 'org_zhipin',
+        channelId: facet.channelId,
+        channelPublicKeyHex: facet.publicKeyHex,
+        profileCard: { role: 'Distributed Systems Engineer', tags: ['rust', 'ifay'] },
+        contactEndpoint: 'https://relay.example/inbox/chn',
+        ttlSec: 3600,
+        issuedAtSec: 1_700_000_000,
+      };
+      const checkInSig = facet
+        .signPayload(Buffer.from(canonicalizeJcs(checkInCore), 'utf8'))
+        .toString('hex');
+      const checkInRes = await client.request(2, 'tools/call', {
+        name: 'presence_verify_envelope',
+        arguments: {
+          envelope: { ...checkInCore, signatureHex: checkInSig },
+          expectedPlatformId: 'org_zhipin',
+        },
+      });
+      const checkInData = JSON.parse(checkInRes.result.content[0].text);
+      assert.equal(checkInData.valid, true);
+      assert.equal(checkInData.action, 'CHECK_IN');
+      assert.equal(checkInData.rootIdLeakageDetected, false);
+      assert.equal(checkInData.keyBindingVerified, true);
+      assert.equal(checkInData.signatureVerified, true);
+
+      // 2. Valid RENEW & CHECK_OUT (SEVER) verified against expectedPublicKeyHex
+      const renewCore = {
+        version: '1.0',
+        domain: PRESENCE_DOMAIN,
+        action: 'RENEW',
+        platformId: 'org_zhipin',
+        channelId: facet.channelId,
+        ttlSec: 3600,
+        issuedAtSec: 1_700_001_800,
+      };
+      const renewSig = facet
+        .signPayload(Buffer.from(canonicalizeJcs(renewCore), 'utf8'))
+        .toString('hex');
+      const renewRes = await client.request(3, 'tools/call', {
+        name: 'presence_verify_envelope',
+        arguments: {
+          envelope: { ...renewCore, signatureHex: renewSig },
+          expectedPublicKeyHex: facet.publicKeyHex,
+        },
+      });
+      assert.equal(JSON.parse(renewRes.result.content[0].text).valid, true);
+
+      const checkOutCore = {
+        version: '1.0',
+        domain: PRESENCE_DOMAIN,
+        action: 'CHECK_OUT',
+        platformId: 'org_zhipin',
+        channelId: facet.channelId,
+        mode: 'SEVER',
+        issuedAtSec: 1_700_002_000,
+      };
+      const checkOutSig = facet
+        .signPayload(Buffer.from(canonicalizeJcs(checkOutCore), 'utf8'))
+        .toString('hex');
+      const checkOutRes = await client.request(4, 'tools/call', {
+        name: 'presence_verify_envelope',
+        arguments: {
+          envelope: { ...checkOutCore, signatureHex: checkOutSig },
+          expectedPublicKeyHex: facet.publicKeyHex,
+        },
+      });
+      const checkOutData = JSON.parse(checkOutRes.result.content[0].text);
+      assert.equal(checkOutData.valid, true);
+      assert.equal(checkOutData.mode, 'SEVER');
+
+      // 3. Plaintext hid_ or ifay_ leakage -> ROOT_ID_LEAKAGE_FORBIDDEN
+      const leakyCore = {
+        ...checkInCore,
+        profileCard: { bio: `Accidental root leak ${hp.entityId} and ${ifay.entityId}` },
+      };
+      const leakySig = facet
+        .signPayload(Buffer.from(canonicalizeJcs(leakyCore), 'utf8'))
+        .toString('hex');
+      const leakyRes = await client.request(5, 'tools/call', {
+        name: 'presence_verify_envelope',
+        arguments: {
+          envelope: { ...leakyCore, signatureHex: leakySig },
+        },
+      });
+      const leakyData = JSON.parse(leakyRes.result.content[0].text);
+      assert.equal(leakyData.valid, false);
+      assert.equal(leakyData.rootIdLeakageDetected, true);
+      assert.equal(leakyData.errorCode, 'ROOT_ID_LEAKAGE_FORBIDDEN');
+
+      // 4. Mismatched public key vs channelId -> CHANNEL_ID_KEY_MISMATCH
+      const otherFacet = deriveChannelFacet({
+        masterSeed: SEED,
+        ownerFayId: ifay.entityId,
+        platformId: 'org_other',
+        epochNonce: Buffer.alloc(16, 0x99),
+        issuedAtSec: 1_700_000_000,
+      }).value;
+      const mismatchRes = await client.request(6, 'tools/call', {
+        name: 'presence_verify_envelope',
+        arguments: {
+          envelope: {
+            ...checkInCore,
+            channelPublicKeyHex: otherFacet.publicKeyHex,
+            signatureHex: checkInSig,
+          },
+        },
+      });
+      const mismatchData = JSON.parse(mismatchRes.result.content[0].text);
+      assert.equal(mismatchData.valid, false);
+      assert.equal(mismatchData.keyBindingVerified, false);
+      assert.equal(mismatchData.errorCode, 'CHANNEL_ID_KEY_MISMATCH');
+
+      // 5. Tampered payload after signing -> SIGNATURE_INVALID
+      const tamperedEnvelopeRes = await client.request(7, 'tools/call', {
+        name: 'presence_verify_envelope',
+        arguments: {
+          envelope: { ...checkInCore, ttlSec: 999_999, signatureHex: checkInSig },
+        },
+      });
+      const tamperedEnvelopeData = JSON.parse(tamperedEnvelopeRes.result.content[0].text);
+      assert.equal(tamperedEnvelopeData.valid, false);
+      assert.equal(tamperedEnvelopeData.signatureVerified, false);
+      assert.equal(tamperedEnvelopeData.errorCode, 'SIGNATURE_INVALID');
     } finally {
       await client.close();
     }

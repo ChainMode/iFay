@@ -6,6 +6,7 @@ import {
   createFayManifest,
   deriveEntityKeypair,
   ed25519KeypairFromSeed,
+  parseChannelFacetId,
   validateFayManifest,
   verifyEd25519,
 } from '@ifay/sdk';
@@ -35,6 +36,8 @@ export const SOUL_EVENT_TYPES = Object.freeze([
   'human_correction',
   'platform_registered',
   'platform_revoked',
+  'channel_peer_linked',
+  'channel_severed',
 ]);
 
 function sha256Hex(input) {
@@ -361,6 +364,28 @@ export function verifyAndSortLedgerEvents(events) {
 export function materializeSoulState(orderedEvents) {
   const genesis = orderedEvents[0];
   const profile = structuredClone(genesis.payload.initial_profile);
+  if (!profile.privateChannelPresence || typeof profile.privateChannelPresence !== 'object') {
+    profile.privateChannelPresence = {
+      schema_version: 'ifay-channel-presence-state/1.0',
+      peer_links: [],
+      severed_tombstones: [],
+    };
+  }
+  const channelLinkMap = new Map();
+  const severedTombstoneMap = new Map();
+  for (const existingTomb of profile.privateChannelPresence.severed_tombstones ?? []) {
+    if (existingTomb?.channel_id) {
+      severedTombstoneMap.set(existingTomb.channel_id, structuredClone(existingTomb));
+    }
+  }
+  for (const existingLink of profile.privateChannelPresence.peer_links ?? []) {
+    if (existingLink?.peer_id && existingLink?.channel_id) {
+      channelLinkMap.set(
+        `${existingLink.peer_id}::${existingLink.channel_id}`,
+        structuredClone(existingLink),
+      );
+    }
+  }
 
   const seenThoughtIds = new Set();
   for (const sub of Object.keys(profile.thought)) {
@@ -502,10 +527,61 @@ export function materializeSoulState(orderedEvents) {
           : 'stealth';
         break;
       }
+      case 'channel_peer_linked': {
+        const normChn = String(p.channel_id ?? '').trim().toLowerCase();
+        const peerId = String(p.peer_id ?? '').trim();
+        const platformId = String(p.platform_id ?? '').trim().toLowerCase();
+        const key = `${peerId}::${normChn}`;
+        const existingTomb = severedTombstoneMap.get(normChn);
+        channelLinkMap.set(key, {
+          peer_id: peerId,
+          channel_id: normChn,
+          platform_id: platformId,
+          session_mandate_id: p.session_mandate_id ?? null,
+          promoted_from_channel_id: p.promoted_from_channel_id
+            ? String(p.promoted_from_channel_id).trim().toLowerCase()
+            : null,
+          status: existingTomb ? 'SEVERED' : 'ACTIVE',
+          linked_at: ev.timestamp,
+          severed_at: existingTomb ? existingTomb.severed_at : null,
+          event_hash: ev.event_hash,
+        });
+        break;
+      }
+      case 'channel_severed': {
+        const normChn = String(p.channel_id ?? '').trim().toLowerCase();
+        if (!severedTombstoneMap.has(normChn)) {
+          severedTombstoneMap.set(normChn, {
+            channel_id: normChn,
+            platform_id: p.platform_id ? String(p.platform_id).trim().toLowerCase() : null,
+            reason: p.reason ?? 'unilateral_sever',
+            severed_at: ev.timestamp,
+            event_hash: ev.event_hash,
+          });
+        }
+        const tomb = severedTombstoneMap.get(normChn);
+        for (const link of channelLinkMap.values()) {
+          if (link.channel_id === normChn) {
+            link.status = 'SEVERED';
+            link.severed_at = link.severed_at ?? tomb.severed_at;
+          }
+        }
+        break;
+      }
       default:
         break;
     }
   }
+
+  profile.privateChannelPresence = {
+    schema_version: 'ifay-channel-presence-state/1.0',
+    peer_links: Array.from(channelLinkMap.entries())
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([, v]) => v),
+    severed_tombstones: Array.from(severedTombstoneMap.entries())
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([, v]) => v),
+  };
 
   const validation = validateIfayProfile(profile);
   if (!validation.valid) {
@@ -975,6 +1051,83 @@ export class PrimaryBodyStore {
     });
   }
 
+  recordChannelPeerLink(
+    {
+      peerId,
+      channelId,
+      platformId,
+      sessionMandateId = null,
+      promotedFromChannelId = null,
+    },
+    options = {},
+  ) {
+    const cleanPeer = typeof peerId === 'string' ? peerId.trim() : '';
+    if (!cleanPeer) {
+      throw new Error('recordChannelPeerLink requires a non-empty peerId');
+    }
+    const parsedChn = parseChannelFacetId(channelId);
+    if (!parsedChn.ok) {
+      throw new Error(`Invalid channelId '${String(channelId)}': ${parsedChn.error}`);
+    }
+    const cleanPlatform = typeof platformId === 'string' ? platformId.trim().toLowerCase() : '';
+    if (!cleanPlatform) {
+      throw new Error('recordChannelPeerLink requires a non-empty platformId');
+    }
+    let cleanPromotedFrom = null;
+    if (promotedFromChannelId !== null && promotedFromChannelId !== undefined) {
+      const parsedFrom = parseChannelFacetId(promotedFromChannelId);
+      if (!parsedFrom.ok) {
+        throw new Error(
+          `Invalid promotedFromChannelId '${String(promotedFromChannelId)}': ${parsedFrom.error}`,
+        );
+      }
+      cleanPromotedFrom = parsedFrom.value.value;
+    }
+    return this.commitEvent({
+      eventType: 'channel_peer_linked',
+      payload: {
+        peer_id: cleanPeer,
+        channel_id: parsedChn.value.value,
+        platform_id: cleanPlatform,
+        session_mandate_id: sessionMandateId,
+        promoted_from_channel_id: cleanPromotedFrom,
+      },
+      originReplicaId: options.originDeviceId ?? this.replicaId,
+      timestamp: options.timestamp,
+    });
+  }
+
+  recordChannelSever(
+    { channelId, platformId = null, reason = 'unilateral_sever' },
+    options = {},
+  ) {
+    const parsedChn = parseChannelFacetId(channelId);
+    if (!parsedChn.ok) {
+      throw new Error(`Invalid channelId '${String(channelId)}': ${parsedChn.error}`);
+    }
+    return this.commitEvent({
+      eventType: 'channel_severed',
+      payload: {
+        channel_id: parsedChn.value.value,
+        platform_id: typeof platformId === 'string' ? platformId.trim().toLowerCase() : null,
+        reason: String(reason ?? 'unilateral_sever'),
+      },
+      originReplicaId: options.originDeviceId ?? this.replicaId,
+      timestamp: options.timestamp,
+      useHumanPrimeSigner: Boolean(this.humanPrimeSigner),
+    });
+  }
+
+  isChannelPeerReachable(peerId) {
+    const links = this.profile?.privateChannelPresence?.peer_links ?? [];
+    const tombstones = new Set(
+      (this.profile?.privateChannelPresence?.severed_tombstones ?? []).map((t) => t.channel_id),
+    );
+    return links.some(
+      (l) => l.peer_id === peerId && l.status === 'ACTIVE' && !tombstones.has(l.channel_id),
+    );
+  }
+
   commitEmbodimentDelta(delta, options = {}) {
     switch (delta.type) {
       case 'thought_added':
@@ -1000,6 +1153,16 @@ export class PrimaryBodyStore {
         });
       case 'platform_registered':
         return this.registerPlatform(delta, {
+          originDeviceId: delta.deviceId,
+          timestamp: delta.timestamp ?? options.timestamp,
+        });
+      case 'channel_peer_linked':
+        return this.recordChannelPeerLink(delta, {
+          originDeviceId: delta.deviceId,
+          timestamp: delta.timestamp ?? options.timestamp,
+        });
+      case 'channel_severed':
+        return this.recordChannelSever(delta, {
           originDeviceId: delta.deviceId,
           timestamp: delta.timestamp ?? options.timestamp,
         });

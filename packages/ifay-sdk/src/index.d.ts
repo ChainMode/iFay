@@ -356,3 +356,29 @@ export declare function verifyEgoVaultManifest(
 export declare function validateEgoFidelityPrivacy(
   fidelityReport: unknown,
 ): { valid: boolean; errorCode?: string };
+
+export {
+  CHANNEL_FACET_PREFIX,
+  CHANNEL_FACET_DOMAIN,
+  PRESENCE_DOMAIN,
+  CHECKOUT_MODES,
+  parseChannelFacetId,
+  deriveChannelFacet,
+  ChannelFacetVault,
+  ChannelPeerLedger,
+  PlatformPresenceDirectory,
+  ChannelPresenceClient,
+  type CheckoutMode,
+  type ParsedChannelFacetId,
+  type ChannelFacetPublicDescriptor,
+  type DerivedChannelFacet,
+  type DeriveChannelFacetOptions,
+  type OpenPlatformFacetOptions,
+  type ChannelPeerLink,
+  type ChannelSeverReport,
+  type PresenceCheckInEnvelope,
+  type PresenceCheckOutEnvelope,
+  type PresenceListing,
+  type PresencePlatformTarget,
+  type GoOfflineOutcome,
+} from './channel-presence.js';

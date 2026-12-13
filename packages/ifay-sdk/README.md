@@ -18,6 +18,8 @@ Official zero-dependency client SDK for the **iFay** ecosystem (`Fay = iFay + co
    - `evaluateCapAction(...)` implementing the `D-1..D-7` safety cluster (undeclared operations default to `critical + DENY`, `G0` triggers non-blocking `safe_state_directive`, and `high`/`critical` operations enforce parameter-bound Human Prime confirmation).
    - `signSkillDescriptor(...)` and `verifySkillDescriptor(...)` producing RFC 8785 JCS + Detached Ed25519 JWS (`alg: "EdDSA"`) `SkillProof` envelopes under two-segment `ssp/1.0`.
    - DTP 1.0 AES-256-GCM wire frame codec (`encodeDtpFrame`, `decodeDtpFrame`) and Ego two-tier Vault `manifest.json` verification (`verifyEgoVaultManifest`, `validateEgoFidelityPrivacy`).
+5. **Channel Facets (`chn_`) & Registration-Free Open Presence (`@ifay/sdk/presence`)**:
+   - Unlinkable per-platform `chn_<base32>` temporary facets (`deriveChannelFacet`, `ChannelFacetVault`, domain `ifay.fayid.channel-facet.v1`), `/.well-known/ifay-presence` check-in/check-out (`PlatformPresenceDirectory`, `ChannelPresenceClient`), channel-provenanced peer graphs (`ChannelPeerLedger`), and unilateral sovereign `SEVER` key zeroing (`npm run demo:presence`).
 
 ## Quick Example
 

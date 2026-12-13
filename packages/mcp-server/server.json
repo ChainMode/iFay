@@ -1,7 +1,7 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-07-09/server.schema.json",
   "name": "io.github.chainmode/ifay-mcp-server",
-  "description": "Zero-dependency MCP safety gate and cryptographic validator for FayID, FayManifest, CAP 1.0 mandates, and SSP 1.0 skill descriptors.",
+  "description": "Zero-dependency MCP safety gate and cryptographic validator for FayID (including chn_ Channel Facets), FayManifest, CAP 1.0 mandates, SSP 1.0 skill descriptors, and /.well-known/ifay-presence envelopes.",
   "version": "0.1.0",
   "repository": {
     "url": "https://github.com/ChainMode/iFay",

@@ -2,6 +2,7 @@ import { createHash, createPublicKey } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
 import {
+  PRESENCE_DOMAIN,
   base32DecodeNoPad,
   base32EncodeNoPad,
   canonicalizeJcs,
@@ -9,6 +10,7 @@ import {
   computeCapParamsSha256,
   evaluateCapAction,
   isSspVersionCompatible,
+  parseChannelFacetId,
   parseFayId,
   resolveFayManifestDependencies,
   toCapMandateBinding,
@@ -45,7 +47,17 @@ const VALID_FAYID_KINDS = new Set<string>([
   'AUTHORIZATION_GRANT',
   'VERIFICATION_CODE',
   'OPAQUE_REF',
+  'CHANNEL_FACET',
 ]);
+
+const FORBIDDEN_ROOT_ID_RE = /\b(hid|ifay)_[a-z2-7]{16,}\b/i;
+
+function containsForbiddenRootId(value: unknown): boolean {
+  if (typeof value === 'string') return FORBIDDEN_ROOT_ID_RE.test(value);
+  if (Array.isArray(value)) return value.some(containsForbiddenRootId);
+  if (isPlainObject(value)) return Object.values(value).some(containsForbiddenRootId);
+  return false;
+}
 
 export interface JsonRpcRequest {
   jsonrpc: '2.0';
@@ -104,7 +116,7 @@ export const MCP_TOOLS = [
   {
     name: 'fayid_validate',
     description:
-      'Validate a canonical FayID identifier (ifay_, hid_, cofay_, org_, dyn_, grt_, vrf_, gmcref_) and optionally verify DID consistency, Ed25519 public-key hash binding, and Holder-of-Key challenge signatures.',
+      'Validate a canonical FayID or Channel Facet identifier (ifay_, hid_, cofay_, org_, dyn_, grt_, vrf_, gmcref_, chn_) and optionally verify DID consistency, Ed25519 public-key hash binding, and Holder-of-Key challenge signatures.',
     inputSchema: {
       type: 'object',
       required: ['fayId'],
@@ -112,7 +124,7 @@ export const MCP_TOOLS = [
       properties: {
         fayId: {
           type: 'string',
-          description: 'Candidate FayID string (for example ifay_<base32> or hid_<base32>).',
+          description: 'Candidate FayID or chn_ Channel Facet string (for example ifay_<base32>, hid_<base32>, or chn_<base32>).',
         },
         expectedKind: {
           type: 'string',
@@ -297,6 +309,39 @@ export const MCP_TOOLS = [
       openWorldHint: false,
     },
   },
+  {
+    name: 'presence_verify_envelope',
+    description:
+      'Verify a signed /.well-known/ifay-presence Open Presence JSON envelope (CHECK_IN, RENEW, or CHECK_OUT): enforces zero plaintext hid_/ifay_ root-ID leakage (ROOT_ID_LEAKAGE_FORBIDDEN), chn_<base32(SHA256(publicKeyRaw))> key binding, and Ed25519 signature over the RFC 8785 JCS core payload.',
+    inputSchema: {
+      type: 'object',
+      required: ['envelope'],
+      additionalProperties: false,
+      properties: {
+        envelope: {
+          type: 'object',
+          description:
+            'Signed /.well-known/ifay-presence JSON envelope (action: CHECK_IN, RENEW, or CHECK_OUT).',
+        },
+        expectedPublicKeyHex: {
+          type: 'string',
+          description:
+            'Optional 32-byte raw Ed25519 channel public key (64 hex chars) from an active listing, used to verify RENEW or CHECK_OUT envelopes when channelPublicKeyHex is omitted.',
+        },
+        expectedPlatformId: {
+          type: 'string',
+          description: 'Optional platformId constraint to enforce target platform binding.',
+        },
+      },
+    },
+    annotations: {
+      title: 'Verify Registration-Free Open Presence Envelope',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+  },
 ] as const;
 
 export function executeFayIdValidate(args: Record<string, unknown>): Record<string, unknown> {
@@ -324,29 +369,56 @@ export function executeFayIdValidate(args: Record<string, unknown>): Record<stri
   }
 
   const errors: string[] = [];
-  const parsed = parseFayId(args.fayId);
-  if (!parsed.ok) {
-    errors.push(parsed.error);
-    return {
-      valid: false,
-      input: args.fayId,
-      errors,
-    };
+  let kind: string;
+  let prefix: string;
+  let body: string;
+  let normalized: string;
+
+  if (args.fayId.toLowerCase().startsWith('chn_')) {
+    if (args.fayId.trim() !== args.fayId) {
+      errors.push('MALFORMED_FAYID_STRING');
+      return { valid: false, input: args.fayId, errors };
+    }
+    const chnParsed = parseChannelFacetId(args.fayId);
+    if (!chnParsed.ok) {
+      errors.push(chnParsed.error);
+      return { valid: false, input: args.fayId, errors };
+    }
+    kind = chnParsed.value.kind;
+    prefix = 'chn_';
+    normalized = chnParsed.value.value;
+    body = normalized.slice(prefix.length);
+  } else {
+    const parsed = parseFayId(args.fayId);
+    if (!parsed.ok) {
+      errors.push(parsed.error);
+      return {
+        valid: false,
+        input: args.fayId,
+        errors,
+      };
+    }
+    kind = parsed.value.kind;
+    prefix = parsed.value.prefix;
+    body = parsed.value.body;
+    normalized = parsed.value.value;
   }
 
-  const { kind, prefix, body, value: normalized } = parsed.value;
   const isUppercaseInput = args.fayId !== normalized;
   if (isUppercaseInput) {
     errors.push('NON_CANONICAL_UPPERCASE_FAYID');
   }
 
-  if (args.expectedKind && kind !== (args.expectedKind as FayIdKind)) {
+  if (args.expectedKind && kind !== (args.expectedKind as FayIdKind | 'CHANNEL_FACET')) {
     errors.push(`KIND_MISMATCH: expected ${args.expectedKind}, got ${kind}`);
   }
 
   const decoded = kind === 'ORGANIZATION_ID' ? null : base32DecodeNoPad(body);
   if (
-    (kind === 'HUMAN_ID' || kind === 'IFAY_ID' || kind === 'COFAY_ID') &&
+    (kind === 'HUMAN_ID' ||
+      kind === 'IFAY_ID' ||
+      kind === 'COFAY_ID' ||
+      kind === 'CHANNEL_FACET') &&
     (!decoded || decoded.length < 16)
   ) {
     errors.push('INSUFFICIENT_ENTITY_ID_BYTES');
@@ -366,7 +438,12 @@ export function executeFayIdValidate(args: Record<string, unknown>): Record<stri
     if (!isValidEd25519PublicKeyHex(args.publicKeyHex)) {
       keyBindingVerified = false;
       errors.push('INVALID_ED25519_PUBLIC_KEY_HEX');
-    } else if (kind === 'HUMAN_ID' || kind === 'IFAY_ID' || kind === 'COFAY_ID') {
+    } else if (
+      kind === 'HUMAN_ID' ||
+      kind === 'IFAY_ID' ||
+      kind === 'COFAY_ID' ||
+      kind === 'CHANNEL_FACET'
+    ) {
       const digest = createHash('sha256')
         .update(Buffer.from(args.publicKeyHex, 'hex'))
         .digest();
@@ -401,6 +478,17 @@ export function executeFayIdValidate(args: Record<string, unknown>): Record<stri
     }
   }
 
+  const channelFacetMeta =
+    kind === 'CHANNEL_FACET'
+      ? {
+          channelFacet: true,
+          unlinkableTemporaryFacet: true,
+          rootIdentityRecoverable: false,
+          privacyNotice:
+            'chn_ is a channel-scoped unlinkable temporary facet (ifay.fayid.channel-facet.v1); underlying ifay_ / hid_ root identity is cryptographically unrecoverable.',
+        }
+      : {};
+
   return {
     valid: errors.length === 0,
     normalized,
@@ -408,6 +496,7 @@ export function executeFayIdValidate(args: Record<string, unknown>): Record<stri
     prefix,
     bodyLength: body.length,
     decodedByteLength: decoded ? decoded.length : null,
+    ...channelFacetMeta,
     ...(didConsistent !== undefined ? { didConsistent } : {}),
     ...(keyBindingVerified !== undefined ? { keyBindingVerified } : {}),
     ...(holderOfKeyVerified !== undefined ? { holderOfKeyVerified } : {}),
@@ -822,6 +911,174 @@ export function executeSspVerifyDescriptor(args: Record<string, unknown>): Recor
   };
 }
 
+const VALID_PRESENCE_ACTIONS = new Set<string>(['CHECK_IN', 'RENEW', 'CHECK_OUT']);
+
+export function executePresenceVerifyEnvelope(
+  args: Record<string, unknown>,
+): Record<string, unknown> {
+  if (!isPlainObject(args.envelope)) {
+    throw new RpcParamsError("Invalid params: 'envelope' must be a JSON object");
+  }
+  if (args.expectedPublicKeyHex !== undefined && typeof args.expectedPublicKeyHex !== 'string') {
+    throw new RpcParamsError("Invalid params: 'expectedPublicKeyHex' must be a string");
+  }
+  if (args.expectedPlatformId !== undefined && typeof args.expectedPlatformId !== 'string') {
+    throw new RpcParamsError("Invalid params: 'expectedPlatformId' must be a string");
+  }
+
+  const envelope = args.envelope;
+  const { signatureHex, ...core } = envelope;
+  const errors: string[] = [];
+  let errorCode: string | undefined;
+
+  // (a) Strictly forbid plaintext hid_ or ifay_ root-ID leakage anywhere in the envelope
+  const rootIdLeakageDetected = containsForbiddenRootId(envelope);
+  if (rootIdLeakageDetected) {
+    errorCode = 'ROOT_ID_LEAKAGE_FORBIDDEN';
+    errors.push(
+      'ROOT_ID_LEAKAGE_FORBIDDEN: plaintext hid_ or ifay_ root identifier detected in presence envelope',
+    );
+  }
+
+  if (core.version !== '1.0') {
+    errorCode ??= 'INVALID_PRESENCE_VERSION';
+    errors.push("$.version must equal '1.0'");
+  }
+  if (core.domain !== PRESENCE_DOMAIN) {
+    errorCode ??= 'INVALID_PRESENCE_DOMAIN';
+    errors.push(`$.domain must equal '${PRESENCE_DOMAIN}'`);
+  }
+  if (typeof core.action !== 'string' || !VALID_PRESENCE_ACTIONS.has(core.action)) {
+    errorCode ??= 'INVALID_PRESENCE_ACTION';
+    errors.push("$.action must be one of 'CHECK_IN', 'RENEW', 'CHECK_OUT'");
+  }
+  if (typeof core.platformId !== 'string' || core.platformId.trim().length === 0) {
+    errorCode ??= 'CHANNEL_SCOPE_REQUIRED';
+    errors.push('$.platformId must be a non-empty string');
+  } else if (
+    typeof args.expectedPlatformId === 'string' &&
+    core.platformId.trim().toLowerCase() !== args.expectedPlatformId.trim().toLowerCase()
+  ) {
+    errorCode ??= 'PLATFORM_ID_MISMATCH';
+    errors.push(
+      `PLATFORM_ID_MISMATCH: expected '${args.expectedPlatformId}', got '${core.platformId}'`,
+    );
+  }
+
+  const parsedChn =
+    typeof core.channelId === 'string'
+      ? parseChannelFacetId(core.channelId)
+      : { ok: false as const, error: 'MALFORMED_FAYID_STRING' };
+  if (!parsedChn.ok || core.channelId !== parsedChn.value.value) {
+    errorCode ??= 'MALFORMED_CHANNEL_FACET_ID';
+    errors.push('$.channelId must be a canonical lowercase chn_<base32> identifier');
+  }
+
+  if (typeof core.issuedAtSec !== 'number' || !Number.isFinite(core.issuedAtSec)) {
+    errorCode ??= 'INVALID_ISSUED_AT';
+    errors.push('$.issuedAtSec must be a finite epoch-second number');
+  }
+  if (core.action === 'CHECK_IN') {
+    if (typeof core.channelPublicKeyHex !== 'string') {
+      errorCode ??= 'PUBLIC_KEY_REQUIRED';
+      errors.push("$.channelPublicKeyHex is required for 'CHECK_IN' envelopes");
+    }
+    if (typeof core.ttlSec !== 'number' || !Number.isFinite(core.ttlSec) || core.ttlSec <= 0) {
+      errorCode ??= 'INVALID_TTL';
+      errors.push("$.ttlSec must be a positive number for 'CHECK_IN' envelopes");
+    }
+  } else if (core.action === 'RENEW') {
+    if (
+      core.ttlSec !== undefined &&
+      (typeof core.ttlSec !== 'number' || !Number.isFinite(core.ttlSec) || core.ttlSec <= 0)
+    ) {
+      errorCode ??= 'INVALID_TTL';
+      errors.push("$.ttlSec must be a positive number when present on 'RENEW'");
+    }
+  } else if (core.action === 'CHECK_OUT') {
+    if (core.mode !== 'HIDE' && core.mode !== 'SEVER') {
+      errorCode ??= 'INVALID_CHECKOUT_MODE';
+      errors.push("$.mode must be 'HIDE' or 'SEVER' for 'CHECK_OUT' envelopes");
+    }
+  }
+
+  // (b) Verify channelId == chn_<base32(SHA256(channelPublicKeyRaw))>
+  const envelopePubHex =
+    typeof core.channelPublicKeyHex === 'string' ? core.channelPublicKeyHex : undefined;
+  const expectedPubHex = args.expectedPublicKeyHex;
+  if (
+    envelopePubHex !== undefined &&
+    expectedPubHex !== undefined &&
+    envelopePubHex.toLowerCase() !== expectedPubHex.toLowerCase()
+  ) {
+    errorCode ??= 'CHANNEL_ID_KEY_MISMATCH';
+    errors.push(
+      'CHANNEL_ID_KEY_MISMATCH: channelPublicKeyHex does not match expectedPublicKeyHex',
+    );
+  }
+
+  const resolvedPubHex = envelopePubHex ?? expectedPubHex;
+  let keyBindingVerified = false;
+  if (!resolvedPubHex) {
+    errorCode ??= 'PUBLIC_KEY_REQUIRED';
+    errors.push(
+      'PUBLIC_KEY_REQUIRED: provide channelPublicKeyHex in envelope or expectedPublicKeyHex parameter',
+    );
+  } else if (!isValidEd25519PublicKeyHex(resolvedPubHex)) {
+    errorCode ??= 'INVALID_ED25519_PUBLIC_KEY_HEX';
+    errors.push('INVALID_ED25519_PUBLIC_KEY_HEX: channel public key is not a valid 32-byte Ed25519 key');
+  } else if (parsedChn.ok) {
+    const expectedChannelId = `chn_${base32EncodeNoPad(
+      createHash('sha256').update(Buffer.from(resolvedPubHex, 'hex')).digest(),
+    )}`;
+    keyBindingVerified = expectedChannelId === parsedChn.value.value;
+    if (!keyBindingVerified) {
+      errorCode ??= 'CHANNEL_ID_KEY_MISMATCH';
+      errors.push(
+        `CHANNEL_ID_KEY_MISMATCH: expected '${expectedChannelId}' from Ed25519 public key, got '${String(core.channelId)}'`,
+      );
+    }
+  }
+
+  // (c) Verify Ed25519 signature over RFC 8785 JCS core payload
+  const coreJcs = canonicalizeJcs(core);
+  const coreJcsSha256 = createHash('sha256').update(coreJcs, 'utf8').digest('hex');
+  let signatureVerified = false;
+  if (typeof signatureHex !== 'string' || !/^[0-9a-f]{128}$/i.test(signatureHex)) {
+    errorCode ??= 'SIGNATURE_INVALID';
+    errors.push('SIGNATURE_INVALID: $.signatureHex must be a 64-byte (128-hex-char) Ed25519 signature');
+  } else if (resolvedPubHex && isValidEd25519PublicKeyHex(resolvedPubHex)) {
+    signatureVerified = verifyEd25519(
+      resolvedPubHex,
+      Buffer.from(coreJcs, 'utf8'),
+      signatureHex,
+    );
+    if (!signatureVerified) {
+      errorCode ??= 'SIGNATURE_INVALID';
+      errors.push(
+        'SIGNATURE_INVALID: Ed25519 signature over RFC 8785 JCS core payload failed verification',
+      );
+    }
+  }
+
+  const valid =
+    !rootIdLeakageDetected && keyBindingVerified && signatureVerified && errors.length === 0;
+
+  return {
+    valid,
+    action: typeof core.action === 'string' ? core.action : null,
+    platformId: typeof core.platformId === 'string' ? core.platformId : null,
+    channelId: parsedChn.ok ? parsedChn.value.value : null,
+    ...(typeof core.mode === 'string' ? { mode: core.mode } : {}),
+    rootIdLeakageDetected,
+    keyBindingVerified,
+    signatureVerified,
+    coreJcsSha256,
+    ...(errorCode ? { errorCode } : {}),
+    errors,
+  };
+}
+
 export class IfayMcpServer {
   private negotiatedVersion = '2025-03-26';
 
@@ -942,7 +1199,7 @@ export class IfayMcpServer {
             version: MCP_SERVER_VERSION,
           },
           instructions:
-            'Cryptographic identity, FayManifest schema, CAP 1.0 Host safety-gate, and SSP 1.0 skill-proof verification tools for sovereign iFay agents.',
+            'Cryptographic identity (including chn_ Channel Facets), FayManifest schema, CAP 1.0 Host safety-gate, SSP 1.0 skill-proof, and /.well-known/ifay-presence Open Presence envelope verification tools for sovereign iFay agents.',
         };
       }
 
@@ -982,6 +1239,9 @@ export class IfayMcpServer {
             break;
           case 'ssp_verify_descriptor':
             payload = executeSspVerifyDescriptor(toolArgs);
+            break;
+          case 'presence_verify_envelope':
+            payload = executePresenceVerifyEnvelope(toolArgs);
             break;
           default:
             throw new RpcParamsError(`Invalid params: unknown tool '${params.name}'`);

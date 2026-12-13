@@ -220,6 +220,45 @@ function computeQuotasForDevice(device) {
   };
 }
 
+const CHANNEL_SECRET_KEY_RE = /(seed|priv|secret|mnemonic|epoch_?nonce)/i;
+
+function sanitizeIdentityForSlice(rawIdentity) {
+  const cloned = structuredClone(rawIdentity);
+  delete cloned.privateChannelPresence;
+  delete cloned.channelFacetSeeds;
+  delete cloned.channelPeerGraph;
+  for (const key of Object.keys(cloned)) {
+    if (CHANNEL_SECRET_KEY_RE.test(key)) {
+      delete cloned[key];
+    }
+  }
+  return cloned;
+}
+
+function sanitizeChannelPresenceForWorkstation(rawChannelPresence) {
+  if (!rawChannelPresence || typeof rawChannelPresence !== 'object') {
+    return undefined;
+  }
+  const sanitizeRecord = (rec) => {
+    const out = {};
+    for (const [k, v] of Object.entries(rec)) {
+      if (!CHANNEL_SECRET_KEY_RE.test(k)) {
+        out[k] = structuredClone(v);
+      }
+    }
+    return out;
+  };
+  return {
+    schema_version: 'ifay-channel-presence-state/1.0',
+    peer_links: Array.isArray(rawChannelPresence.peer_links)
+      ? rawChannelPresence.peer_links.map(sanitizeRecord)
+      : [],
+    severed_tombstones: Array.isArray(rawChannelPresence.severed_tombstones)
+      ? rawChannelPresence.severed_tombstones.map(sanitizeRecord)
+      : [],
+  };
+}
+
 /**
  * Dynamically slices an iFay Primary Body for a target FayGer DeviceRuntimeProfile
  * and packages a 100% FayGer-compatible BUF\0 v1 binary artifact.
@@ -269,7 +308,7 @@ export function sliceSoulForDevice(primaryBody, rawDeviceProfile = {}, options =
 
     const thinProfile = {
       schema_version: fullProfile.schema_version,
-      identity: structuredClone(fullProfile.identity),
+      identity: sanitizeIdentityForSlice(fullProfile.identity),
       ego: {
         active_persona_id: activePersona.persona_id,
         personas: [
@@ -454,8 +493,9 @@ export function sliceSoulForDevice(primaryBody, rawDeviceProfile = {}, options =
         usedThoughtBytes += item.byte_size;
         continue;
       }
-      // Edge / Mobile domain & sensitivity & budget filter
-      if (item.sensitivity === 'secret') continue;
+      // Edge / Mobile domain & sensitivity & budget filter (never leak secret or channel_private items)
+      if (item.sensitivity === 'secret' || item.sensitivity === 'channel_private') continue;
+      if (typeof item.source === 'string' && item.source.startsWith('chn_')) continue;
       const matchesDomain =
         domainFilterSet.size === 0 ||
         domainFilterSet.has(item.domain) ||
@@ -503,9 +543,15 @@ export function sliceSoulForDevice(primaryBody, rawDeviceProfile = {}, options =
         ego_school_enabled: false,
       };
 
+  const allowWorkstationChannelPresence =
+    isFullWorkstation && options.includePrivateChannelPresence === true;
+  const sanitizedChannelPresence = allowWorkstationChannelPresence
+    ? sanitizeChannelPresenceForWorkstation(fullProfile.privateChannelPresence)
+    : undefined;
+
   const slicedProfile = {
     schema_version: fullProfile.schema_version,
-    identity: structuredClone(fullProfile.identity),
+    identity: sanitizeIdentityForSlice(fullProfile.identity),
     ego: {
       active_persona_id: activePersona.persona_id,
       personas: bundledPersonas,
@@ -528,6 +574,7 @@ export function sliceSoulForDevice(primaryBody, rawDeviceProfile = {}, options =
       ephemeral: effectiveCapabilities,
       auth_methods: [...fullProfile.permissions.auth_methods],
     },
+    ...(sanitizedChannelPresence ? { privateChannelPresence: sanitizedChannelPresence } : {}),
   };
 
   const slicedCheck = validateIfayProfile(slicedProfile);

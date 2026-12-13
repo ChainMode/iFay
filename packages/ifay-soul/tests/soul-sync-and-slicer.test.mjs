@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
-import { deriveEntityKeypair } from '@ifay/sdk';
+import { deriveChannelFacet, deriveEntityKeypair } from '@ifay/sdk';
 import {
   CofaySeatBuilder,
   OFFICIAL_DEVICE_PROFILES,
@@ -391,4 +391,160 @@ test('ifay-soul CLI executes init, add-thought, record-correction, register-plat
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('PrimaryBodyStore syncs channel peer provenance & SEVER tombstones deterministically while stripping all chn_ material from lite and thin .buf slices', () => {
+  const seed = createHash('sha256').update('soul-channel-presence-privacy-seed').digest();
+  const repA = PrimaryBodyStore.init({
+    masterSeed: seed,
+    replicaId: 'replica:workstation-a',
+    createdAt: '2026-12-14T08:00:00.000Z',
+  });
+  const repB = PrimaryBodyStore.createPeerReplica(repA, {
+    replicaId: 'replica:nas-b',
+  });
+
+  const jobFacet = deriveChannelFacet({
+    masterSeed: seed,
+    ownerFayId: repA.fayId,
+    platformId: 'org_zhipin',
+    epochNonce: Buffer.alloc(16, 0x21),
+    issuedAtSec: 1_765_700_000,
+  }).value;
+  const commFacet = deriveChannelFacet({
+    masterSeed: seed,
+    ownerFayId: repA.fayId,
+    platformId: 'org_rust-community',
+    epochNonce: Buffer.alloc(16, 0x22),
+    issuedAtSec: 1_765_700_000,
+  }).value;
+  const directFacet = deriveChannelFacet({
+    masterSeed: seed,
+    ownerFayId: repA.fayId,
+    platformId: 'direct:trusted',
+    epochNonce: Buffer.alloc(16, 0x23),
+    issuedAtSec: 1_765_700_000,
+  }).value;
+
+  // Replica A records channel links and promotes carol to direct:trusted
+  repA.recordChannelPeerLink(
+    {
+      peerId: 'hr_alice',
+      channelId: jobFacet.channelId,
+      platformId: 'org_zhipin',
+      sessionMandateId: 'mnd_job_alice',
+    },
+    { timestamp: '2026-12-14T08:01:00.000Z' },
+  );
+  repA.recordChannelPeerLink(
+    {
+      peerId: 'recruiter_bob',
+      channelId: jobFacet.channelId,
+      platformId: 'org_zhipin',
+    },
+    { timestamp: '2026-12-14T08:01:05.000Z' },
+  );
+  repA.recordChannelPeerLink(
+    {
+      peerId: 'interviewer_carol',
+      channelId: directFacet.channelId,
+      platformId: 'direct:trusted',
+      promotedFromChannelId: jobFacet.channelId,
+    },
+    { timestamp: '2026-12-14T08:01:10.000Z' },
+  );
+
+  // Replica B concurrently records bob on community + unilateral SEVER tombstone on org_zhipin
+  repB.recordChannelPeerLink(
+    {
+      peerId: 'recruiter_bob',
+      channelId: commFacet.channelId,
+      platformId: 'org_rust-community',
+    },
+    { timestamp: '2026-12-14T08:01:02.000Z' },
+  );
+  repB.recordChannelSever(
+    {
+      channelId: jobFacet.channelId,
+      platformId: 'org_zhipin',
+      reason: 'unilateral_sever_platform_outage',
+    },
+    { timestamp: '2026-12-14T08:01:03.000Z' },
+  );
+
+  // Also record a late link on the severed channel on Replica A to verify monotonic tombstone wins
+  repA.recordChannelPeerLink(
+    {
+      peerId: 'late_spammer_dave',
+      channelId: jobFacet.channelId,
+      platformId: 'org_zhipin',
+    },
+    { timestamp: '2026-12-14T08:02:00.000Z' },
+  );
+
+  const syncRes = syncPrimaryReplicas(repA, repB);
+  assert.equal(syncRes.ok, true);
+  assert.equal(syncRes.consistent, true);
+  assert.equal(repA.stateRootSha256, repB.stateRootSha256);
+
+  assert.equal(repA.isChannelPeerReachable('hr_alice'), false);
+  assert.equal(repA.isChannelPeerReachable('late_spammer_dave'), false);
+  assert.equal(repA.isChannelPeerReachable('recruiter_bob'), true);
+  assert.equal(repA.isChannelPeerReachable('interviewer_carol'), true);
+  assert.equal(repB.isChannelPeerReachable('hr_alice'), false);
+  assert.equal(repB.isChannelPeerReachable('recruiter_bob'), true);
+  assert.equal(repB.isChannelPeerReachable('interviewer_carol'), true);
+
+  // Inject synthetic private seed material into in-memory profile to verify strict stripping
+  const fakeFacetSeedMarker = 'SECRET_CHN_SEED_MARKER_DO_NOT_LEAK_9911';
+  repA.profile.identity.channelFacetSeeds = { org_zhipin: fakeFacetSeedMarker };
+  repA.profile.privateChannelPresence.facetSeedHex = fakeFacetSeedMarker;
+  repA.addThought({
+    subtype: 'data',
+    title: 'Channel Facet Ephemeral Session Note',
+    text: `Private channel session via ${commFacet.channelId}`,
+    domain: 'aerial_photography',
+    sensitivity: 'channel_private',
+    source: commFacet.channelId,
+  });
+
+  // Re-inject in-memory marker after addThought rebuild
+  repA.profile.identity.channelFacetSeeds = { org_zhipin: fakeFacetSeedMarker };
+  repA.profile.privateChannelPresence.facetSeedHex = fakeFacetSeedMarker;
+
+  // Even if caller passes includePrivateChannelPresence: true, lite and thin MUST strip everything
+  const liteOut = sliceSoulForDevice(repA, OFFICIAL_DEVICE_PROFILES.lite, {
+    includePrivateChannelPresence: true,
+  });
+  const thinOut = sliceSoulForDevice(repA, OFFICIAL_DEVICE_PROFILES.thin, {
+    includePrivateChannelPresence: true,
+  });
+
+  for (const [label, slice] of [
+    ['lite', liteOut],
+    ['thin', thinOut],
+  ]) {
+    assert.equal('privateChannelPresence' in slice.slicedProfile, false, `${label} must omit privateChannelPresence`);
+    assert.equal('channelFacetSeeds' in slice.slicedProfile.identity, false, `${label} must strip channelFacetSeeds`);
+    const rawUtf8 = slice.bufBytes.toString('utf8');
+    assert.equal(rawUtf8.includes('chn_'), false, `${label} .buf must leak zero chn_ facet IDs`);
+    assert.equal(rawUtf8.includes('hr_alice'), false, `${label} .buf must leak zero peer IDs`);
+    assert.equal(rawUtf8.includes('recruiter_bob'), false, `${label} .buf must leak zero peer IDs`);
+    assert.equal(rawUtf8.includes('interviewer_carol'), false, `${label} .buf must leak zero peer IDs`);
+    assert.equal(rawUtf8.includes(fakeFacetSeedMarker), false, `${label} .buf must leak zero facet seed markers`);
+    assert.equal(rawUtf8.includes('privateChannelPresence'), false, `${label} .buf must contain no privateChannelPresence key`);
+  }
+
+  // Default super workstation slice ALSO strips privateChannelPresence unless explicitly opted in
+  const superDefault = sliceSoulForDevice(repA, OFFICIAL_DEVICE_PROFILES.super);
+  assert.equal('privateChannelPresence' in superDefault.slicedProfile, false);
+
+  // Opted-in super workstation slice preserves peer provenance & tombstones while still stripping raw secret seed fields
+  const superOptIn = sliceSoulForDevice(repA, OFFICIAL_DEVICE_PROFILES.super, {
+    includePrivateChannelPresence: true,
+  });
+  assert.ok(superOptIn.slicedProfile.privateChannelPresence);
+  assert.equal(superOptIn.slicedProfile.privateChannelPresence.severed_tombstones.length, 1);
+  assert.equal(superOptIn.slicedProfile.privateChannelPresence.peer_links.length, 5);
+  assert.equal(superOptIn.bufBytes.toString('utf8').includes(fakeFacetSeedMarker), false);
 });

@@ -1516,3 +1516,5 @@ export function validateEgoFidelityPrivacy(fidelityReport) {
   }
   return { valid: true };
 }
+
+export * from './channel-presence.mjs';

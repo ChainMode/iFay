@@ -17,7 +17,7 @@
 
 ```mermaid
 flowchart LR
-  HP["Human Prime"] -->|"Root Seed (Never Exported)"| FID["FayID (hid_ / ifay_ Ed25519 + HKDF)"]
+  HP["Human Prime"] -->|"Root Seed (Never Exported)"| FID["FayID (hid_ / ifay_ / chn_ Ed25519 + HKDF)"]
   FID -->|"Holder-of-Key Identity"| IFAY["iFay Entity (Ego Pod + FayGer Runtime)"]
   HP -->|"Signs G0-G4 Scope & TTL"| MND["Faying 1.0 Mandate"]
   IFAY -->|"Declarative Assembly"| FM["FayManifest"]
@@ -31,9 +31,9 @@ flowchart LR
 
 ---
 
-## Install FayGer Desktop & Server Engine (`v0.3.1`, Zero Toolchain Required)
+## Install FayGer Desktop & Server Engine (`v0.3.2`, Zero Toolchain Required)
 
-Download the prebuilt zero-dependency `fayger` single binary (`faygerd` daemon + `fayger` CLI + offline **FayGer Dashboard** Web Console + `FHBP/1.0` Hardware Embodiment Hub) on **macOS** (Apple Silicon & Intel, plus `.dmg`), **Linux** (x86_64 & ARM64), or **Windows** (x86_64), then run `fayger doctor` to verify cold-start gates (and emit a zero-PII verification receipt), create an `iFay`, configure External LLMs & `Ego`, grant Host OS permissions, and supervise live execution:
+Download the prebuilt zero-dependency `fayger` single binary (`faygerd` daemon + `fayger` CLI + offline **FayGer Dashboard** Web Console with native `Presence & Channel Facets` Tab + `FHBP/1.0` Hardware Embodiment Hub) on **macOS** (Apple Silicon & Intel, plus `.dmg`), **Linux** (x86_64 & ARM64), or **Windows** (x86_64), then run `fayger doctor` to verify cold-start gates (and emit a zero-PII verification receipt), create an `iFay`, manage registration-free `chn_` channel facets, configure External LLMs & `Ego`, grant Host OS permissions, and supervise live execution:
 
 ```bash
 # macOS & Linux (verifies SHA-256 checksum automatically)
@@ -64,6 +64,22 @@ git clone https://github.com/ChainMode/iFay.git && cd iFay && npm install && npm
 2. Signs and verifies a `Faying 1.0` `G2` delegation Mandate from the Human Prime to the `iFay`.
 3. Evaluates two concrete Host actions through the `Control Authority Protocol` (`CAP 1.0`) safety gate — **ALLOWING** an in-scope `inspect_git_workspace` read while deterministically **DENYING** an unauthorized `wipe_host_disk_partition` actuation (`E_GRADE_INSUFFICIENT` / code `2002`).
 4. Verifies a progressive `L1 → L2 → L3` **iFACTS** conformance bundle (`ifacts-report/1.0`, `iFay Ready: Gold`).
+
+---
+
+## Registration-Free Open Presence, `chn_` Channel Facets & Unilateral `SEVER`
+
+An `iFay` can go online across external job boards, expert directories, or communities **without creating platform accounts or exposing its root `ifay_` / `hid_` identity**:
+
+```bash
+npm run demo:presence
+```
+
+`npm run demo:presence` (`@ifay/sdk/presence`) walks through four privacy and sovereignty guarantees end-to-end:
+1. **1-Platform-1-Facet Derivation (`chn_`)**: Derives unlinkable per-platform Ed25519 channel facets via HKDF-SHA256 (`ifay.fayid.channel-facet.v1`) and checks into `/.well-known/ifay-presence` directories while rejecting any plaintext `hid_` / `ifay_` root-ID leakage (`ROOT_ID_LEAKAGE_FORBIDDEN`).
+2. **Channel-Provenanced Peer Links & Trusted Promotion**: Tracks which `chn_` facet introduced each peer and promotes trusted peers onto a dedicated `direct:trusted` channel facet.
+3. **Unilateral Sovereign `SEVER` Under Platform Outage**: Destroys and zeroes the local `chn_` private key unilaterally even when the remote platform returns `503 Service Unavailable`.
+4. **Multi-Channel `OR` Reachability**: Disconnects peers bound solely to the severed channel while preserving peers reachable through independent active channels.
 
 ---
 
@@ -101,10 +117,11 @@ Connect Claude Desktop, Cursor, Windsurf, or any Model Context Protocol (`2024-1
 
 | MCP Tool | Description |
 |----------|-------------|
-| `fayid_validate` | Validate canonical `ifay_`, `hid_`, `cofay_`, `org_`, `dyn_`, `grt_`, `vrf_`, and `gmcref_` identifiers, `did:fay:` URIs, and Ed25519 Holder-of-Key bindings |
+| `fayid_validate` | Validate canonical `ifay_`, `hid_`, `cofay_`, `org_`, `dyn_`, `grt_`, `vrf_`, `gmcref_`, and `chn_` (`CHANNEL_FACET`) identifiers, `did:fay:` URIs, and Ed25519 Holder-of-Key bindings |
 | `faymanifest_validate` | Validate a `FayManifest` JSON payload and return auto-completed infrastructure modules, governed namespaces, and `Phase 1`–`Phase 5` classification |
 | `cap_evaluate` | Gate AI agent tool/Host actuation requests against a signed `CAP 1.0` `DriverCapabilityManifest` + `Faying 1.0` Mandate (`ALLOW` / `DENY` with `D-1..D-7` rule & SHA-256 `auditTrace`) |
 | `ssp_verify_descriptor` | Validate a Skill Sharing Protocol (`SSP 1.0`) descriptor and verify Detached Ed25519 JWS (`alg: "EdDSA"`) signatures |
+| `presence_verify_envelope` | Verify signed `/.well-known/ifay-presence` envelopes (`CHECK_IN`, `RENEW`, `CHECK_OUT`): enforce zero `hid_`/`ifay_` leakage (`ROOT_ID_LEAKAGE_FORBIDDEN`), `chn_` public-key hash binding, and Ed25519 JCS signatures |
 
 ---
 
@@ -114,15 +131,18 @@ This umbrella repository hosts the authoritative `FayManifest` schema alongside 
 
 | Package / Directory | Description |
 |---------------------|-------------|
-| [`packages/ifay-sdk`](./packages/ifay-sdk/README.md) (`@ifay/sdk`) | Zero-dependency SDK + `ifay-demo` CLI for `FayID` (RFC 4648 lowercase no-pad Base32 + HKDF-SHA256 subkeys + Ed25519 Holder-of-Key + RFC 8785 JCS), `Faying 1.0` Mandate envelopes, `FayManifest` builder/validator, `CAP 1.0` `D-1..D-7` safety gate, `SSP 1.0` Detached Ed25519 JWS `SkillProof`, `DTP 1.0` AES-256-GCM frames, and `Ego` two-tier Vault verification |
-| [`packages/ifay-soul`](./packages/ifay-soul/README.md) (`@ifay/soul`) | Portable `iFay` Digital Soul & `coFay` `RoleCharter 1.0` seat packager, Ed25519 SHA-256 causal Primary Body peer sync ledger (`syncPrimaryReplicas`), adaptive `DeviceRuntimeProfile` embodiment slicer (`sliceSoulForDevice`), and `FayGer`-compatible `BUF\0` v1 canonical CBOR binary codec + `ifay-soul` CLI |
-| [`packages/ifacts-harness`](./packages/ifacts-harness/README.md) (`@ifay/ifacts`) | Runnable **iFACTS** conformance suite enforcing the progressive `L1 → L2 → L3` gate (`blocked_by_previous_level`), explicit `coFay` / `coFACTS` scope separation, SHA-256 hash-chained E2E lifecycle verification, `iFay Ready` (`None` / `Bronze` / `Silver` / `Gold`) certification, and `ifacts-report/1.0` output |
-| [`packages/mcp-server`](./packages/mcp-server/README.md) (`@ifay/mcp-server`) | Zero-dependency Model Context Protocol stdio server exposing `fayid_validate`, `faymanifest_validate`, `cap_evaluate`, and `ssp_verify_descriptor` |
+| [`packages/ifay-sdk`](./packages/ifay-sdk/README.md) (`@ifay/sdk`) | Zero-dependency SDK + `ifay-demo` CLI for `FayID` (RFC 4648 lowercase no-pad Base32 + HKDF-SHA256 subkeys + `chn_` Channel Facets + Ed25519 Holder-of-Key + RFC 8785 JCS), Registration-Free Open Presence (`@ifay/sdk/presence`), `Faying 1.0` Mandate envelopes, `FayManifest` builder/validator, `CAP 1.0` `D-1..D-7` safety gate, `SSP 1.0` Detached Ed25519 JWS `SkillProof`, `DTP 1.0` AES-256-GCM frames, and `Ego` two-tier Vault verification |
+| [`packages/ifay-soul`](./packages/ifay-soul/README.md) (`@ifay/soul`) | Portable `iFay` Digital Soul & `coFay` `RoleCharter 1.0` seat packager, Ed25519 SHA-256 causal Primary Body peer sync ledger (`syncPrimaryReplicas`, including channel peer provenance & `SEVER` tombstones), adaptive `DeviceRuntimeProfile` embodiment slicer (`sliceSoulForDevice` with strict `lite`/`thin` `chn_` privacy stripping), and `FayGer`-compatible `BUF\0` v1 canonical CBOR binary codec + `ifay-soul` CLI |
+| [`packages/ifacts-harness`](./packages/ifacts-harness/README.md) (`@ifay/ifacts`) | Runnable **iFACTS** conformance suite enforcing the progressive `L1 → L2 → L3` gate (`blocked_by_previous_level`), `chn_` Channel Facet isolation & unilateral `SEVER` checks, explicit `coFay` / `coFACTS` scope separation, SHA-256 hash-chained E2E lifecycle verification, `iFay Ready` (`None` / `Bronze` / `Silver` / `Gold`) certification, and `ifacts-report/1.0` output |
+| [`packages/mcp-server`](./packages/mcp-server/README.md) (`@ifay/mcp-server`) | Zero-dependency Model Context Protocol stdio server exposing `fayid_validate`, `faymanifest_validate`, `cap_evaluate`, `ssp_verify_descriptor`, and `presence_verify_envelope` |
 | [`schema/faymanifest`](./schema/faymanifest/) | Authoritative JSON Schema ([`faymanifest.schema.json`](./schema/faymanifest/faymanifest.schema.json)) and validated reference fixtures for declarative iFay assembly |
 
 ```bash
 # Run all workspace unit/integration tests (@ifay/sdk + @ifay/soul + @ifay/ifacts + @ifay/mcp-server + fixtures)
 npm test
+
+# Run the registration-free Open Presence, chn_ Channel Facet & unilateral SEVER demo
+npm run demo:presence
 
 # Run the Digital Soul peer-sync & adaptive BuF slicing walkthrough
 npm run soul:demo
@@ -139,10 +159,10 @@ The iFay System is organized as 13 focused public repositories under [`github.co
 
 | Repository | Role | Current Maturity Stage | Stack & Verified Tests |
 |------------|------|------------------------|------------------------|
-| [`ChainMode/iFay`](https://github.com/ChainMode/iFay) | Umbrella Blueprint, `FayManifest`, `@ifay/sdk`, `@ifay/soul`, `@ifay/ifacts`, `@ifay/mcp-server` (`v0.3.0`) | Spec + Tested Reference SDK, Soul Packager, Conformance Suite & MCP Server | Node.js / TS ESM · `60` tests + `2` schema fixtures |
-| [`ChainMode/FayID`](https://github.com/ChainMode/FayID) | Self-Sovereign Cryptographic Identity (`hid_` / `ifay_` / `cofay_` / `org_`) (`v1.1.0`) | Frozen `1.0` Spec + Tested Reference Toolkit & `Auth Exchange` Proxy | Node.js ESM · `30` unit tests + `27` vectors |
-| [`ChainMode/Faying-Protocol`](https://github.com/ChainMode/Faying-Protocol) | Human Prime ↔ Fay Delegation Handshake & `G0`–`G4` Mandates (`v1.2.0`) | Frozen `1.0` + `1.1-cofay` Spec + `Rogue Fay` Guardian Middleware | TS / Rust / Python · `39+` tests + `10+` vectors |
-| [`ChainMode/FayGer`](https://github.com/ChainMode/FayGer) | Three-in-One Desktop/Server Runtime (`faygerd` + CLI + Dashboard), Brain Config, OS Drivers & `FHBP/1.0` Hub (`v0.3.1`) | Prebuilt 5-Target Binaries, macOS `.dmg`, Android `.apk`, C99 Firmware SDK & Tested Runtime | Rust (11 crates) + ISO C99 · `659+` tests |
+| [`ChainMode/iFay`](https://github.com/ChainMode/iFay) | Umbrella Blueprint, `FayManifest`, `@ifay/sdk` (`./presence`), `@ifay/soul`, `@ifay/ifacts`, `@ifay/mcp-server` (`v0.3.1`) | Spec + Tested Reference SDK, Soul Packager, Conformance Suite & MCP Server | Node.js / TS ESM · `67` tests + `2` schema fixtures |
+| [`ChainMode/FayID`](https://github.com/ChainMode/FayID) | Self-Sovereign Cryptographic Identity (`hid_` / `ifay_` / `cofay_` / `org_` / `chn_` Channel Facets) (`v1.2.0`) | Frozen `1.0` + `1.2` Channel Facet Spec, Reference Toolkit & `Auth Exchange` Proxy | Node.js ESM · `30+` unit tests + `27+` vectors |
+| [`ChainMode/Faying-Protocol`](https://github.com/ChainMode/Faying-Protocol) | Human Prime ↔ Fay Delegation Handshake, `G0`–`G4` Mandates & Registration-Free Open Presence (`v1.3.0`) | Frozen `1.0` + `1.1-cofay` + `1.3` `/.well-known/ifay-presence` Spec, Presence Directory & `Rogue Fay` Guardian | TS / Rust / Python · `39+` tests + `10+` vectors |
+| [`ChainMode/FayGer`](https://github.com/ChainMode/FayGer) | Three-in-One Desktop/Server Runtime (`faygerd` + CLI + Dashboard w/ `Presence & Channel Facets` Tab), `fayger doctor`, Brain Config, OS Drivers & `FHBP/1.0` Hub (`v0.3.2`) | Prebuilt 5-Target Binaries, macOS `.dmg`, Android `.apk`, C99 Firmware SDK & Tested Runtime | Rust (11 crates) + ISO C99 · `670+` tests |
 | [`ChainMode/Ego`](https://github.com/ChainMode/Ego) | Local Personal Model Pod, Multi-Edition LoRA Dojo, `Ego School` & Signed Vault (`v0.3.0`) | Spec + Tested Local Training, Loopback Service & Packaging Pipeline | Python / MLX / PEFT · `805` pytest tests |
 | [`ChainMode/Control-Authority-Protocol`](https://github.com/ChainMode/Control-Authority-Protocol) | Hardware & Host Actuation Safety Gate (`CAP 1.0`, `D-1..D-7`) (`v1.0.0`) | Frozen `1.0` Spec + Dual Reference Engines | TypeScript & Rust · `81` TS tests + `14` vectors |
 | [`ChainMode/Data-Tunnel-Protocol`](https://github.com/ChainMode/Data-Tunnel-Protocol) | Encrypted Host-to-Fay Telemetry & Minimal-Injection Collector (`DTP 1.0`, `v1.1.0`) | Frozen `1.0` Spec + Dual Reference Codecs & `dtp-collector` | TypeScript & Rust · `316` TS + `9` Rust tests |

@@ -178,20 +178,34 @@ describe('@ifay/ifacts — 4. L2 Cross-Protocol Interface Conformance', () => {
   it('4.5 passes L2 in standalone clone mode using built-in fallback fixtures when sibling repos are absent', () => {
     const l2 = runL2Conformance({ disableSiblingRepoLookup: true });
     assert.equal(l2.status, 'passed');
+    assert.equal(l2.checks.length, 5);
     assert.equal(
       l2.checks.every((c) => c.vectorSource === 'builtin_fallback'),
       true,
     );
   });
+
+  it('4.6 verifies channel_facet_privacy_and_isolation (chn_ HKDF domain, 1-platform-1-facet vault, cross-platform unlinkability, ROOT_ID_LEAKAGE_FORBIDDEN)', () => {
+    const l2 = runL2Conformance();
+    const facetCheck = l2.checks.find((c) => c.id === 'channel_facet_privacy_and_isolation');
+    assert.ok(facetCheck);
+    assert.equal(facetCheck.passed, true);
+    assert.equal(facetCheck.vectorCount, 5);
+  });
 });
 
 describe('@ifay/ifacts — 5. L3 End-to-End Integration Lifecycle & SHA-256 Audit Chain', () => {
-  it('5.1 executes full Phase 1/2 E2E flow (Human Prime -> FayID -> Mandate -> FayManifest -> CAP -> DTP -> Ego -> Audit Chain)', () => {
+  it('5.1 executes full Phase 1/2 E2E flow (Human Prime -> FayID -> Mandate -> FayManifest -> CAP -> DTP -> Ego -> Presence SEVER -> Audit Chain)', () => {
     const l3 = runL3Conformance();
     assert.equal(l3.status, 'passed');
-    assert.ok(l3.passedCount >= 7);
+    assert.equal(l3.passedCount, 8);
     assert.equal(l3.failedCount, 0);
-    assert.equal(l3.auditTrail.length >= 6, true);
+    assert.equal(l3.auditTrail.length, 7);
+    const presenceCheck = l3.checks.find(
+      (c) => c.id === 'registration_free_presence_and_unilateral_sever',
+    );
+    assert.ok(presenceCheck);
+    assert.equal(presenceCheck.passed, true);
   });
 
   it('5.2 cryptographically verifies SHA-256 hash-chained audit trail and detects tampering', () => {

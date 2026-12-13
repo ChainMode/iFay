@@ -146,6 +146,25 @@ export declare class PrimaryBodyStore {
   recordHumanCorrection(correction: Record<string, unknown>, options?: Record<string, unknown>): Record<string, unknown>;
   registerPlatform(registration: Record<string, unknown>, options?: Record<string, unknown>): Record<string, unknown>;
   revokePlatform(platformId: string, options?: Record<string, unknown>): Record<string, unknown>;
+  recordChannelPeerLink(
+    link: {
+      peerId: string;
+      channelId: string;
+      platformId: string;
+      sessionMandateId?: string | null;
+      promotedFromChannelId?: string | null;
+    },
+    options?: Record<string, unknown>,
+  ): Record<string, unknown>;
+  recordChannelSever(
+    sever: {
+      channelId: string;
+      platformId?: string | null;
+      reason?: string;
+    },
+    options?: Record<string, unknown>,
+  ): Record<string, unknown>;
+  isChannelPeerReachable(peerId: string): boolean;
   commitEmbodimentDelta(delta: Record<string, unknown>, options?: Record<string, unknown>): Record<string, unknown>;
   save(): void;
 }
@@ -169,7 +188,7 @@ export declare function syncPrimaryReplicas(
 export declare function sliceSoulForDevice(
   primaryBody: PrimaryBodyStore,
   deviceProfile?: DeviceRuntimeProfile,
-  options?: { signBuf?: boolean; issuedAt?: string },
+  options?: { signBuf?: boolean; issuedAt?: string; includePrivateChannelPresence?: boolean },
 ): {
   mode: 'full_embodiment' | 'compact_edge_slice' | 'remote_primary_pointer';
   tier: DeviceTier;
